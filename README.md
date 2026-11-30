@@ -1,124 +1,92 @@
-# SHELF — Smart Handling, Error-detection and Lateness Forecasting
+# SHELF: warehouse picking time, short-pick risk and batching simulation
 
-A reproducible machine-learning project on a **real footwear-warehouse
-order-picking dataset** (ECE 1513 course project).
+ECE 1513 project on the footwear-warehouse order-picking dataset (Mendeley, DOI 10.17632/pf2w725pw3.1).
+All numbers below are produced by `python -m shelf.pipeline` and written to `results/metrics/`. Nothing is hard-coded.
 
-In large warehouses, workers walk through aisles to retrieve items from shelves for customer orders. When this retrieval is prolonged or a worker picks the wrong item, shipments are delayed and operating costs soar. Managers typically estimate task-execution time using simple rules based on item counts or walking distance. Such formulaic approaches ignore complex, nonlinear relationships between item locations, timing, and worker activity. Since huge datastores related to this challenge already exist, Machine learning is ideal here since it learns these patterns directly from historical logs and can flag orders with potential delays before work begins. Approach: We intend to work with a real-world footwear warehouse dataset containing 32,634 orders, 122,370 retrieval events, and 24 workers. We will engineer temporal, spatial, error-detection, and fair productivity features. Then through an iterative improvement process, we will implement business-rule baselines and statistical error tolerances to establish performance benchmarks. Next, we will develop and compare machine learning models for operational delay prediction and picking error detection, optimizing their performance against our baselines. Finally, we will integrate these insights into order-batching and simulations for route optimization. We plan to evaluate the improvements our approach delivers in walking distance, workload balance, throughput, and operational fairness.
+## Run
 
-## What SHELF does
-
-Given a customer order at **release time** (before picking starts), SHELF:
-
-1. **Estimates the picking effort** of the order — specifically the **walking
-   (route) distance** needed to collect all its items, using the warehouse's
-   real storage coordinates. A model progression from a simple rule to a tuned
-   neural network.
-2. **Flags anomalous retrieval picks** for inspection (unsupervised).
-3. **Simulates** whether a smarter pick route reduces walking distance, and
-   reports workload balance across operators.
-
-## What SHELF does NOT claim
-
-- It does **not** predict customer-order *lateness*: the dataset has **no due
-  time or completion timestamp**, so lateness cannot be defined or measured. We
-  predict route-distance effort instead (see `docs/data_audit.md`).
-- The anomaly detector is **not** a verified error detector: the data has no
-  recorded picking-error labels, so flags are candidates for inspection, not
-  confirmed errors.
-- Simulation results are **estimates under stated assumptions**, not measured
-  real-warehouse outcomes.
-
-## Dataset
-
-Order Picking Dataset from a Footwear Manufacturing Company — Mendeley Data,
-DOI [10.17632/pf2w725pw3.1](https://data.mendeley.com/datasets/pf2w725pw3/1).
-Verified counts: **32,634 orders · 122,370 order lines · 24 operators · 208
-SKUs**, with full (x, y, z) storage coordinates.
-
-Place the unzipped dataset folder here:
-
-```
-data/raw/Order Picking Dataset from a Warehouse of a Footwear Manufacturing Company/
+```bash
+uv venv --python 3.11 .venv && uv pip install -r requirements.txt   # macOS / Linux
+# data goes in data/raw/Order Picking Dataset from a Warehouse of a Footwear Manufacturing Company/
+PYTHONPATH=src .venv/bin/python -m shelf.pipeline
+PYTHONPATH=src .venv/bin/python -m pytest tests/test_core.py
 ```
 
-## Environment setup
+For the plain-language presentation, launch the dashboard and open
+[localhost:8501](http://localhost:8501):
 
-```powershell
-# Create a Python 3.11 environment (example using uv)
-uv venv --python 3.11 .venv
-uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+```bash
+.venv/bin/streamlit run app/streamlit_app.py
 ```
 
-## Reproduce the results
+The interactive warehouse uses an illustrative layout. The results section reads
+the saved research CSVs and compares simulated policies, not measured savings.
 
-```powershell
-# 1. Data audit (findings already written to docs/data_audit.md)
-.venv\Scripts\python.exe scripts\audit_explore.py
+## Layout
 
-# 2. Build the per-order feature table + target
-.venv\Scripts\python.exe scripts\build_features.py
+`src/shelf/`: `data_io` (loaders, size fix), `geometry` (corridor-graph walking distance, NN / 2-opt routing),
+`tables` (wave and line tables, leak-free history features), `models`, `evaluate`, `simulate`, `pipeline`.
 
-# 3. Full pipeline: models + anomaly detection + simulation + figures
-$env:PYTHONPATH='src'
-.venv\Scripts\python.exe -m shelf.pipeline            # or --quick for a fast run
-```
+## What the data does and does not contain
 
-Outputs land in `results/`:
-- `results/metrics/model_comparison.csv`, `model_metrics.json`
-- `results/metrics/anomaly_summary.json`, `simulation_summary.json`, `batching_summary.json`
-- `results/figures/*.png`
+- 32,634 orders, 122,370 order lines, 215,192 unit picks, 24 operators (22 in picks). One release timestamp per wave; **no completion time and no due date**, so true delay and lateness are not observable.
+- Sizes of 50 or more are stored x10 (85 = US 8.5) and are normalised. After this, ordered vs picked reconciles for 95.3% of (wave, SKU, size) keys.
+- Only 89.0% of picks map to storage coordinates, so modelling and simulation use the 7,680 waves with at least 95% located picks.
+- Wrong-item (excess) picks are essentially absent (36 keys in the full data, 0 in the modelled set). The measurable error signal is **short picks** (4.5% of lines, falling over the year), probably stock-outs.
 
-### Optional dashboard
+## Assumptions (stated, not measured)
 
-```powershell
-# Save the selected model, then launch the Streamlit demo
-.venv\Scripts\python.exe scripts\save_model.py
-$env:PYTHONPATH='src'
-.venv\Scripts\streamlit run app\dashboard.py
-```
+Walking speed 1.2 m/s, handling 10 s per unit, depot at (66, -29), cart capacity 24 units and at most 25 stops, no congestion, shelf height ignored.
+"Delay" is a **proxy**: estimated wave time above the training 75th percentile (86.3 min).
+Chronological 60/20/20 split (train 4,875 / val 1,227 / test 1,578 waves); tuning on validation only; 5 seeds for stochastic models.
 
-The dashboard (`app/dashboard.py`) has four tabs: live order-effort prediction,
-the model comparison, anomaly inspection, and the policy simulation. It only
-reads artifacts the pipeline produced — it does not train or invent results.
+## Results (test period)
 
-## Headline results (test set, chronological split)
+**Wave walking distance (m), feature set B = composition + history route features**
 
-| Model | MAE (m) | RMSE (m) | MedAE (m) | R² |
-|---|---|---|---|---|
-| Baseline: mean | 1687.6 | 4332.8 | 779.1 | −0.02 |
-| Baseline: per-location rule | 813.3 | 1069.6 | 630.6 | 0.938 |
-| Ridge (classic ML) | 772.6 | 1038.3 | 587.6 | 0.942 |
-| Random Forest | 730.4 | 1039.6 | 565.3 | 0.941 |
-| **HistGradientBoosting** | **726.8** | 1123.8 | **550.2** | 0.932 |
-| Neural Net (MLP) | 741.3 | 1066.3 | 557.1 | 0.938 |
+| Model | MAE | R2 |
+|---|---|---|
+| Mean baseline | 1232 | -0.02 |
+| Count rule (n_lines) | 737 | 0.60 |
+| Ridge | 550 | 0.78 |
+| Random Forest | 530 | 0.78 |
+| Gradient Boosting | 526 | 0.79 |
+| MLP (5 seeds) | 547 +/- 7 | 0.77 |
 
-Simulation:
-- Single-order nearest-neighbour routing saves ≈ **6%** walking distance.
-- **Wave batching** (grouping a wave's orders into one trip) saves ≈ **40%**,
-  and routing within the batch a further ≈ **27%**, for ≈ **56% total** vs.
-  single-order picking.
+Composition-only features give 614-629 MAE for the ML models, so history route features help (about 15%).
+Paired bootstrap: Gradient Boosting beats the count rule by 211 m MAE (95% CI 184 to 236). Gains among Ridge, RF, GB and MLP are small (within about 25 m), so no model is clearly best.
 
-## Project layout
+**Delay-risk proxy (test prevalence 30.7% vs 25.0% in training: drift)**
 
-```
-src/shelf/        reusable pipeline (config, data_io, geometry, features,
-                  baselines, models, anomaly, simulate, plots, pipeline)
-scripts/          thin runnable entry points for each stage
-notebooks/        exploration & visualisation (narrative; import from src/)
-docs/             data_audit, feature_dictionary, model_decisions,
-                  error_analysis, simulation_assumptions
-results/          metrics, figures, models (generated)
-data/raw/         the Mendeley dataset (not committed)
-data/processed/   cached feature table (generated)
-```
+| Model | PR-AUC | ROC-AUC | F1 |
+|---|---|---|---|
+| Prevalence | 0.31 | 0.50 | 0.47 |
+| n_lines rule | 0.63 | 0.85 | 0.67 |
+| Logistic | 0.85 | 0.93 | 0.78 |
+| RF / GB / MLP | 0.84 / 0.85 / 0.85 | 0.92 / 0.92 / 0.93 | 0.77 / 0.78 / 0.77 |
 
-## Documentation map
+The label depends partly on picked units and distance, which are strongly tied to the features; this is a workload-risk proxy, not observed lateness.
 
-| File | Contents |
-|---|---|
-| `docs/data_audit.md` | schema, count reconciliation, target-feasibility matrix |
-| `docs/feature_dictionary.md` | every feature, source, leakage check |
-| `docs/model_decisions.md` | alternatives compared + improvement story |
-| `docs/error_analysis.md` | where the best model fails, fairness check |
-| `docs/simulation_assumptions.md` | policies, distance model, honest scope |
-| `experiment_log.csv` | one row per model run |
+**Short-pick risk (line level; test prevalence 1.6% vs 5.5% in training: heavy drift)**
+
+The single-feature history-rate rule is competitive: ROC-AUC 0.97 (rule) vs 0.92 to 0.97 (models); PR-AUC 0.50 (rule) vs 0.51 to 0.56 (RF best, 0.56). ML gives only a small PR-AUC gain, and the rule has the best F1 (0.52). Most of the signal is the SKU's recent short-pick history.
+
+**Simulation (32 test days, same operators, same picks; distances from the corridor-graph model)**
+
+| Policy | Distance vs recorded (95% CI) | Makespan vs recorded (95% CI) | Load CV |
+|---|---|---|---|
+| A recorded | - | - | 0.52 |
+| B + NN/2-opt routing | -16.4% (-17.4, -15.0) | -15.6% (-16.9, -14.2) | 0.51 |
+| C + ML-balanced assignment | -16.4% | -51.7% (-55.2, -47.6) | 0.05 |
+| C' oracle-balanced bound | -16.4% | -53.2% | 0.04 |
+| D re-batched carts + routing + balance | -42.6% (-44.9, -39.2) | -66.6% (-69.5, -63.2) | 0.05 |
+
+Throughput (orders/h by makespan): 9.9 -> 11.8 -> 20.5 -> 29.7. Using ML-predicted workload for balancing captures most of the oracle gain.
+These are simulated upper-end gains under the stated assumptions (no congestion, free reassignment of waves and picks within a day, recorded routes assumed to be first-appearance order).
+The recorded-route baseline is an assumption, so absolute savings are likely optimistic.
+
+**Fairness (test operators)**: 12 operators, workload Gini 0.49 (CV 0.88). Prediction residuals differ across the 7 operators with 30 or more waves (Kruskal-Wallis p = 0.012), so the model is not equally accurate for everyone; see `operator_fairness.csv`.
+
+## Limitations
+
+Time and delay are modelled, not observed; wrong-item detection could not be evaluated; no anomaly-detection comparison was run (no usable labels); the dataset has one year of one warehouse; simulation re-batching ignores order-completion constraints beyond a day.
