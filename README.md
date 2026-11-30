@@ -3,6 +3,8 @@
 A reproducible machine-learning project on a **real footwear-warehouse
 order-picking dataset** (ECE 1513 course project).
 
+In large warehouses, workers walk through aisles to retrieve items from shelves for customer orders. When this retrieval is prolonged or a worker picks the wrong item, shipments are delayed and operating costs soar. Managers typically estimate task-execution time using simple rules based on item counts or walking distance. Such formulaic approaches ignore complex, nonlinear relationships between item locations, timing, and worker activity. Since huge datastores related to this challenge already exist, Machine learning is ideal here since it learns these patterns directly from historical logs and can flag orders with potential delays before work begins. Approach: We intend to work with a real-world footwear warehouse dataset containing 32,634 orders, 122,370 retrieval events, and 24 workers. We will engineer temporal, spatial, error-detection, and fair productivity features. Then through an iterative improvement process, we will implement business-rule baselines and statistical error tolerances to establish performance benchmarks. Next, we will develop and compare machine learning models for operational delay prediction and picking error detection, optimizing their performance against our baselines. Finally, we will integrate these insights into order-batching and simulations for route optimization. We plan to evaluate the improvements our approach delivers in walking distance, workload balance, throughput, and operational fairness.
+
 ## What SHELF does
 
 Given a customer order at **release time** (before picking starts), SHELF:
