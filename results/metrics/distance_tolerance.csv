@@ -1,0 +1,3 @@
+model,target_coverage,half_width_m,test_coverage
+Count rule (n_lines),0.9,1583.4291853013538,0.920049968769519
+Gradient Boosting,0.9,1114.184074944009,0.9063085571517802

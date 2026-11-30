@@ -12,6 +12,8 @@ message if the dataset is missing or malformed.
 """
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 from . import config
@@ -41,6 +43,16 @@ def _strip_strings(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def normalise_size(size: pd.Series) -> pd.Series:
+    """Put order and pick sizes on one scale.
+
+    Customer_Order stores half-sizes x10 for most lines (e.g. 85 = US 8.5)
+    while Picking_Wave stores them as 8.5. Values >= 50 are divided by 10;
+    after this, order lines reconcile with pick lines.
+    """
+    return size.where(size < 50, size / 10.0)
+
+
 def load_customer_orders() -> pd.DataFrame:
     """Order-line table: one row per (order, item, size). 122,370 rows.
 
@@ -63,7 +75,7 @@ def load_customer_orders() -> pd.DataFrame:
     # Typed columns with clear names (snake_case) for everything downstream.
     df["order_number"] = df["orderNumber"].astype(int)
     df["reference"] = df["Reference"]
-    df["size_us"] = pd.to_numeric(df["Size (US)"], errors="coerce")
+    df["size_us"] = normalise_size(pd.to_numeric(df["Size (US)"], errors="coerce"))
     df["quantity"] = pd.to_numeric(df["quantity (units)"], errors="coerce")
     df["wave_number"] = pd.to_numeric(df["waveNumber"], errors="coerce").astype("Int64")
     df["operator"] = df["operator"]
@@ -76,10 +88,9 @@ def load_customer_orders() -> pd.DataFrame:
 
 
 def load_picking_waves() -> pd.DataFrame:
-    """Pick-line table: what was picked, where, by whom. 215,192 rows.
+    """Pick-plan lines: requested quantities, locations and assigned operators.
 
-    Each physical unit tends to appear as its own row, so callers that want
-    'picks per wave' should aggregate rather than assume one row per item.
+    These 215,192 rows describe intended picks, not verified fulfillment.
     """
     df = pd.read_csv(config.PICKING_WAVE_FILE, sep=";", dtype=str)
     _require_columns(
@@ -90,7 +101,7 @@ def load_picking_waves() -> pd.DataFrame:
     df = _strip_strings(df)
     df["wave_number"] = pd.to_numeric(df["waveNumber"], errors="coerce").astype("Int64")
     df["reference"] = df["reference"]
-    df["size_us"] = pd.to_numeric(df["Size (US)"], errors="coerce")
+    df["size_us"] = normalise_size(pd.to_numeric(df["Size (US)"], errors="coerce"))
     df["quantity_to_pick"] = pd.to_numeric(df["quantityToPick (units)"], errors="coerce")
     df["location"] = df["locations"]
     df["operator"] = df["operator"]
@@ -124,16 +135,12 @@ def load_storage_locations() -> pd.DataFrame:
 
 
 def load_support_points() -> pd.DataFrame:
-    """Navigation waypoints (depots, aisle corners). 44 rows.
+    """Navigation waypoints on the three vertical corridors.
 
-    'points_specified' is a '(x, y, z)' tuple string; we split it into columns.
+    The file is a single ';'-separated line of 'LABEL(x, y, z)' items whose
+    labels are partly shifted/missing, so only the coordinates are trusted.
     """
-    df = pd.read_csv(config.SUPPORT_POINTS_FILE, sep=";", dtype=str)
-    _require_columns(df, ["points_specified", "labels"], "Support_Points_Navigation.csv")
-    df = _strip_strings(df)
-    coords = (
-        df["points_specified"].str.strip("()").str.split(",", expand=True).astype(float)
-    )
-    df["x"], df["y"], df["z"] = coords[0], coords[1], coords[2]
-    df = df.rename(columns={"labels": "label"})
-    return df[["label", "x", "y", "z"]]
+    raw = config.SUPPORT_POINTS_FILE.read_text(encoding="utf-8-sig")
+    rows = [(float(a), float(b), float(c)) for a, b, c in
+            re.findall(r"\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*\)", raw)]
+    return pd.DataFrame(rows, columns=["x", "y", "z"]).drop_duplicates()

@@ -1,0 +1,8 @@
+{
+  "operators": 13,
+  "workload_gini": 0.5253552015091041,
+  "workload_cv": 0.9560797192075974,
+  "operators_ge30_waves": 7,
+  "kruskal_H": 17.48685143582947,
+  "kruskal_p": 0.00765107705048581
+}

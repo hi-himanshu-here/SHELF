@@ -1,145 +1,154 @@
-"""The ML model progression for route-distance regression.
+"""Model zoo: baselines -> classic ML -> trees -> neural network.
 
-The rubric asks for an *improvement process*: start simple and interpretable,
-then move to more expressive models, ending with a neural network. We build:
-
-  1. Ridge regression        - classic, interpretable linear baseline (course
-                               "classic ML": regularised linear regression).
-  2. Random Forest           - captures nonlinear interactions between order
-                               size, spread and product mix.
-  3. HistGradientBoosting    - usually the strongest tabular model; our main
-                               "advanced classic" contender.
-  4. Keras MLP (neural net)  - the required neural network; tests whether a
-                               small dense network can match/beat the trees.
-
-Every model is wrapped in a scikit-learn Pipeline with a StandardScaler so that
-preprocessing is fit on TRAIN ONLY and applied consistently - no leakage.
+Every model exposes fit(X, y) / predict(X) for regression and
+fit(X, y) / predict_proba(X)[:, 1] for classification (via `Scorer`).
+Preprocessing (median imputation + scaling) is part of each pipeline, so it is
+fitted on training rows only.
 """
 from __future__ import annotations
 
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import Ridge
-from sklearn.pipeline import Pipeline
+from sklearn.base import BaseEstimator
+from sklearn.ensemble import (HistGradientBoostingClassifier, HistGradientBoostingRegressor,
+                              RandomForestClassifier, RandomForestRegressor)
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from . import config
+class MeanBaseline(BaseEstimator):
+    """Regression: predict the training mean. Classification: the prevalence."""
 
-
-def build_ridge() -> Pipeline:
-    """Regularised linear regression. Scaling matters for the penalty term."""
-    return Pipeline([
-        ("scale", StandardScaler()),
-        ("model", Ridge(alpha=1.0, random_state=config.RANDOM_SEED)),
-    ])
-
-
-def build_random_forest() -> Pipeline:
-    """Bagged trees. No scaling needed, but we keep the pipeline shape uniform."""
-    return Pipeline([
-        ("model", RandomForestRegressor(
-            n_estimators=300,
-            max_depth=None,
-            min_samples_leaf=5,
-            n_jobs=-1,
-            random_state=config.RANDOM_SEED,
-        )),
-    ])
-
-
-def build_hist_gbr() -> Pipeline:
-    """Histogram gradient boosting - strong, fast tabular regressor."""
-    return Pipeline([
-        ("model", HistGradientBoostingRegressor(
-            max_iter=400,
-            learning_rate=0.05,
-            max_depth=None,
-            l2_regularization=1.0,
-            random_state=config.RANDOM_SEED,
-        )),
-    ])
-
-
-class KerasMLPRegressor:
-    """A dense neural network wrapped with a scikit-like fit/predict API.
-
-    Both the features AND the target are standardised (fit on train only). We
-    standardise the target - rather than log-transforming it - because an
-    earlier log-transform version exponentiated small errors on the few huge
-    orders into large metre errors and wrecked the MAE. Standardising keeps the
-    loss well-scaled while predicting back in the original metric space cleanly.
-
-    A Huber loss makes training robust to the long right tail of giant orders
-    without the instability the log transform caused.
-    """
-
-    def __init__(self, epochs: int = 150, batch_size: int = 128):
-        self.epochs = epochs
-        self.batch_size = batch_size
-        self.x_scaler = StandardScaler()
-        self.y_mean_ = 0.0
-        self.y_std_ = 1.0
-        self.model = None
-
-    def _build_network(self, n_features: int):
-        # Imported lazily so the rest of the package works without TensorFlow.
-        from tensorflow import keras
-        from tensorflow.keras import layers
-
-        keras.utils.set_random_seed(config.RANDOM_SEED)
-        net = keras.Sequential([
-            layers.Input(shape=(n_features,)),
-            layers.Dense(128, activation="relu"),
-            layers.BatchNormalization(),
-            layers.Dropout(0.15),
-            layers.Dense(64, activation="relu"),
-            layers.Dropout(0.1),
-            layers.Dense(32, activation="relu"),
-            layers.Dense(1),  # predict standardised distance
-        ])
-        net.compile(optimizer=keras.optimizers.Adam(1e-3),
-                    loss=keras.losses.Huber(delta=1.0))
-        return net
-
-    def _scale_y(self, y):
-        return (np.asarray(y, dtype=float) - self.y_mean_) / self.y_std_
-
-    def _unscale_y(self, y):
-        return y * self.y_std_ + self.y_mean_
-
-    def fit(self, X, y, validation_data=None):
-        from tensorflow import keras
-
-        X = np.asarray(X, dtype=float)
-        y = np.asarray(y, dtype=float)
-        self.y_mean_, self.y_std_ = float(y.mean()), float(y.std() or 1.0)
-
-        Xs = self.x_scaler.fit_transform(X)
-        ys = self._scale_y(y)
-        self.model = self._build_network(Xs.shape[1])
-
-        val = None
-        if validation_data is not None:
-            Xv, yv = validation_data
-            val = (self.x_scaler.transform(np.asarray(Xv, dtype=float)),
-                   self._scale_y(yv))
-
-        early = keras.callbacks.EarlyStopping(
-            monitor="val_loss" if val else "loss",
-            patience=15, restore_best_weights=True,
-        )
-        reduce_lr = keras.callbacks.ReduceLROnPlateau(
-            monitor="val_loss" if val else "loss", factor=0.5, patience=6,
-        )
-        self.model.fit(
-            Xs, ys,
-            validation_data=val,
-            epochs=self.epochs, batch_size=self.batch_size,
-            verbose=0, callbacks=[early, reduce_lr],
-        )
+    def fit(self, X, y):
+        self.mean_ = float(np.mean(y))
         return self
 
     def predict(self, X):
-        Xs = self.x_scaler.transform(np.asarray(X, dtype=float))
-        pred = self.model.predict(Xs, verbose=0).ravel()
-        return self._unscale_y(pred)
+        return np.full(len(X), self.mean_)
+
+    def predict_proba(self, X):
+        p = np.full(len(X), self.mean_)
+        return np.column_stack([1 - p, p])
+
+
+class SingleFeatureRule(BaseEstimator):
+    """The 'simple rule' baseline: a linear / logistic fit on ONE count feature."""
+
+    def __init__(self, column: int, classify: bool = False):
+        self.column = column
+        self.classify = classify
+
+    def fit(self, X, y):
+        x = np.asarray(X, dtype=float)[:, [self.column]]
+        if self.classify:
+            self.m_ = LogisticRegression().fit(x, y)
+        else:
+            self.m_ = LinearRegression().fit(x, y)
+        return self
+
+    def predict(self, X):
+        return self.m_.predict(np.asarray(X, dtype=float)[:, [self.column]])
+
+    def predict_proba(self, X):
+        return self.m_.predict_proba(np.asarray(X, dtype=float)[:, [self.column]])
+
+
+class KerasMLP(BaseEstimator):
+    """Dense neural network for regression (standardised target) or classification."""
+
+    def __init__(self, classify=False, hidden=(64, 32), dropout=0.1, lr=1e-3,
+                 epochs=100, batch_size=128, seed=0):
+        self.classify, self.hidden, self.dropout = classify, hidden, dropout
+        self.lr, self.epochs, self.batch_size, self.seed = lr, epochs, batch_size, seed
+
+    def fit(self, X, y, validation=None):
+        import os
+        os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+        from tensorflow import keras
+        from tensorflow.keras import layers
+
+        keras.utils.set_random_seed(self.seed)
+        self.pre_ = make_pipeline(SimpleImputer(strategy="median"), StandardScaler())
+        Xs = self.pre_.fit_transform(np.asarray(X, dtype=float))
+        y = np.asarray(y, dtype=float)
+        self.mu_, self.sd_ = (0.0, 1.0) if self.classify else (y.mean(), y.std() or 1.0)
+        ys = (y - self.mu_) / self.sd_
+        net = keras.Sequential([layers.Input(shape=(Xs.shape[1],))])
+        for h in self.hidden:
+            net.add(layers.Dense(h, activation="relu"))
+            net.add(layers.Dropout(self.dropout))
+        net.add(layers.Dense(1, activation="sigmoid" if self.classify else None))
+        net.compile(optimizer=keras.optimizers.Adam(self.lr),
+                    loss="binary_crossentropy" if self.classify else keras.losses.Huber())
+        val = None
+        if validation is not None:
+            Xv, yv = validation
+            val = (self.pre_.transform(np.asarray(Xv, dtype=float)),
+                   (np.asarray(yv, dtype=float) - self.mu_) / self.sd_)
+        cb = [keras.callbacks.EarlyStopping(patience=10, restore_best_weights=True,
+                                            monitor="val_loss" if val else "loss"),
+              keras.callbacks.ReduceLROnPlateau(factor=0.5, patience=4,
+                                                monitor="val_loss" if val else "loss")]
+        net.fit(Xs, ys, validation_data=val, epochs=self.epochs, batch_size=self.batch_size,
+                verbose=0, callbacks=cb)
+        self.net_ = net
+        return self
+
+    def _raw(self, X):
+        return self.net_.predict(self.pre_.transform(np.asarray(X, dtype=float)),
+                                 verbose=0, batch_size=4096).ravel()
+
+    def predict(self, X):
+        return self._raw(X) * self.sd_ + self.mu_
+
+    def predict_proba(self, X):
+        p = self._raw(X)
+        return np.column_stack([1 - p, p])
+
+
+def regressors(seed: int, rule_col: int):
+    """name -> list of candidate factories (tuned on validation when >1)."""
+    imp = lambda: SimpleImputer(strategy="median")
+    return {
+        "Mean baseline": [lambda: MeanBaseline()],
+        "Count rule (n_lines)": [lambda: SingleFeatureRule(rule_col)],
+        "Linear Regression": [lambda: make_pipeline(imp(), StandardScaler(), LinearRegression())],
+        "Random Forest": [lambda m=m: make_pipeline(imp(), RandomForestRegressor(
+            n_estimators=300, min_samples_leaf=m, n_jobs=-1, random_state=seed))
+            for m in (3, 10, 30)],
+        "Gradient Boosting": [lambda lr=lr, d=d: HistGradientBoostingRegressor(
+            max_iter=300, learning_rate=lr, max_depth=d, l2_regularization=1.0,
+            random_state=seed) for lr in (0.03, 0.1) for d in (3, None)],
+        "Neural Net (MLP)": [lambda h=h: KerasMLP(classify=False, hidden=h, seed=seed)
+                             for h in ((32,), (64, 32), (128, 64, 32))],
+    }
+
+
+def classifiers(seed: int, rule_col: int):
+    imp = lambda: SimpleImputer(strategy="median")
+    return {
+        "Prevalence baseline": [lambda: MeanBaseline()],
+        "Single-feature rule": [lambda: SingleFeatureRule(rule_col, classify=True)],
+        "Logistic Regression": [lambda c=c: make_pipeline(
+            imp(), StandardScaler(), LogisticRegression(max_iter=1000, C=c))
+            for c in (0.1, 1.0, 10.0)],
+        "Random Forest": [lambda m=m: make_pipeline(imp(), RandomForestClassifier(
+            n_estimators=300, min_samples_leaf=m, n_jobs=-1, random_state=seed))
+            for m in (5, 20, 60)],
+        "Gradient Boosting": [lambda lr=lr, d=d: HistGradientBoostingClassifier(
+            max_iter=300, learning_rate=lr, max_depth=d, l2_regularization=1.0,
+            random_state=seed) for lr in (0.03, 0.1) for d in (3, None)],
+        "Neural Net (MLP)": [lambda h=h: KerasMLP(classify=True, hidden=h, seed=seed)
+                             for h in ((32,), (64, 32), (128, 64, 32))],
+    }
+
+
+def fit_model(model, X_train, y_train, X_val=None, y_val=None):
+    """Fit; the neural net uses the validation rows for early stopping."""
+    if isinstance(model, KerasMLP):
+        return model.fit(X_train, y_train, validation=(X_val, y_val))
+    return model.fit(X_train, y_train)
+
+
+def score(model, X, classify: bool):
+    return model.predict_proba(X)[:, 1] if classify else model.predict(X)

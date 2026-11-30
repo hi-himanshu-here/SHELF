@@ -1,0 +1,8 @@
+{
+  "rows": 112165,
+  "train_prev": 0.05566100265124126,
+  "test_prev": 0.01568175020296543,
+  "short_keys": 5014,
+  "excess_keys": 36,
+  "test_excess_keys": 3
+}

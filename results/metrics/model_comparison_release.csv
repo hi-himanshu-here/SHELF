@@ -1,6 +1,0 @@
-,mae,rmse,medae,r2
-Baseline: mean,1687.6,4332.8,779.1,-0.018
-Ridge (linear),1056.4,1967.2,754.2,0.79
-Random Forest,985.7,1589.0,751.6,0.863
-HistGradientBoosting,956.8,1409.3,735.5,0.892
-Neural Net (MLP),943.8,1302.6,715.1,0.908

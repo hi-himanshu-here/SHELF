@@ -1,8 +1,0 @@
-{
-  "orders_simulated": 6212,
-  "total_distance_recorded_m": 18169508.0,
-  "total_distance_optimised_m": 17133200.0,
-  "estimated_distance_saving_pct": 5.7,
-  "mean_saving_per_order_m": 166.8,
-  "workload_cv_across_operators": 0.846
-}

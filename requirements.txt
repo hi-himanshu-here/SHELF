@@ -7,5 +7,6 @@ scikit-learn==1.*
 matplotlib==3.*
 seaborn==0.13.*
 pyarrow==26.*
-tensorflow-cpu==2.21.*   # neural-net model; CPU build works on Windows
+tensorflow==2.*   # neural-net model (use tensorflow-cpu on Windows/Linux)
 jupyter==1.*
+streamlit>=1.67,<2

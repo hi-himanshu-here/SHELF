@@ -34,21 +34,26 @@ STORAGE_LOCATION_FILE = RAW_DIR / "Storage_Location.csv"
 SUPPORT_POINTS_FILE = RAW_DIR / "Support_Points_Navigation.csv"
 
 # ---------------------------------------------------------------------------
-# Reproducibility
+# Reproducibility and evaluation
 # ---------------------------------------------------------------------------
 RANDOM_SEED = 42
+SEEDS = (0, 1, 2, 3, 4)       # repeated runs for stochastic models
+TEST_FRACTION = 0.2           # most recent 20% of waves -> test set
+VALIDATION_FRACTION = 0.2     # fraction of all rows -> validation (tuning)
 
 # ---------------------------------------------------------------------------
-# Train/test split
+# Modelling assumptions (the data has no clock times; these are ASSUMPTIONS)
 # ---------------------------------------------------------------------------
-# We split CHRONOLOGICALLY (by order creation date) rather than randomly, because
-# the real use case is "estimate effort for *future* orders". A random split would
-# let the model peek at orders from the same day as the test set.
-TEST_FRACTION = 0.2          # most recent 20% of time -> test set
-VALIDATION_FRACTION = 0.2    # of the remaining training data, held out for tuning
+WALK_SPEED_MPS = 1.2          # picker walking speed
+HANDLING_S_PER_UNIT = 10.0    # time to find and pick one unit
+MIN_LOCATED_SHARE = 0.95      # waves with fewer located picks have unreliable distances
+DELAY_QUANTILE = 0.75         # "long task" = estimated time above this training quantile
+BATCH_MAX_STOPS = 25          # no recorded wave visits more than 25 distinct locations
 
 
 def ensure_output_dirs() -> None:
     """Create the results/ output folders if they do not yet exist."""
     for folder in (PROCESSED_DIR, RESULTS_DIR, FIGURES_DIR, METRICS_DIR, MODELS_DIR):
         folder.mkdir(parents=True, exist_ok=True)
+
+BATCH_CAPACITY_UNITS = 24      # observed cart size: 78.7% of waves hold exactly 24 units

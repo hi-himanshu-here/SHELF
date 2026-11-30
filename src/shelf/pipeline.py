@@ -1,198 +1,145 @@
-"""Integrated SHELF pipeline - the single documented entry point.
-
-Run:
-    python -m shelf.pipeline            # full run (build features if needed)
-    python -m shelf.pipeline --rebuild  # force rebuild of the feature table
-    python -m shelf.pipeline --quick     # smaller simulation sample
-
-Stages:
-    1. Build (or load) the per-order feature table + route-distance target.
-    2. Chronological train/val/test split.
-    3. Train baselines + ML models; evaluate on the held-out test set.
-    4. Retrieval anomaly detection (statistical baseline + Isolation Forest).
-    5. Route simulation (as-recorded vs nearest-neighbour).
-    6. Save all metrics and figures to results/.
-
-Nothing here touches the test set for tuning; the neural net uses the explicit
-validation split for early stopping.
-"""
+"""Run the modelling tasks and write every metric to results/metrics/."""
 from __future__ import annotations
-
-import argparse
-import json
 
 import numpy as np
 import pandas as pd
 
-from . import (anomaly, config, data_io, data_split, evaluate, features,
-               plots, simulate)
-from .baselines import MeanBaseline, PerLineBaseline
-from .models import (build_hist_gbr, build_random_forest, build_ridge,
-                     KerasMLPRegressor)
+from . import config, evaluate as ev, models, tables
+
+COMPOSITION = ["n_orders", "n_lines", "units_ordered", "n_skus", "n_sizes", "n_customers",
+               "frac_a", "frac_b", "frac_c", "release_hour", "release_dow", "batch_waves",
+               "batch_units"]
+HISTORY = ["est_sku_coverage", "est_n_locs", "est_n_aisles", "est_spread", "est_dist"]
+FEATURE_SETS = {"A: composition": COMPOSITION, "B: composition + history route": COMPOSITION + HISTORY}
+COUNT_RULE = "Count rule (n_lines)"
+A, B = FEATURE_SETS
 
 
-def get_feature_table(rebuild: bool) -> pd.DataFrame:
-    """Load the cached feature table, or (re)build it from raw data."""
-    cache = config.PROCESSED_DIR / "order_features.parquet"
-    if cache.exists() and not rebuild:
-        return pd.read_parquet(cache)
-    print("Building feature table from raw data...")
-    table = features.build_order_table()
-    config.PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    table.to_parquet(cache, index=False)
-    return table
+def load_waves() -> pd.DataFrame:
+    w = tables.load_or_build("waves", tables.build_waves, False)
+    return w[w.located_share >= config.MIN_LOCATED_SHARE].sort_values("release_time").reset_index(drop=True)
 
 
-def _train_feature_set(table, feat_cols, include_rule=True):
-    """Train the model line-up on one feature set; return (results, holdout)."""
-    train, val, test = data_split.chronological_split(table)
-    target = features.TARGET_COLUMN
-
-    X_train, y_train = train[feat_cols].values, train[target].values
-    X_val, y_val = val[feat_cols].values, val[target].values
-    X_test, y_test = test[feat_cols].values, test[target].values
-    X_tr_full = np.vstack([X_train, X_val])
-    y_tr_full = np.concatenate([y_train, y_val])
-
-    results: dict[str, dict] = {}
-    line_up = [("Baseline: mean", MeanBaseline())]
-    # The per-location rule only makes sense when location features are present.
-    if include_rule and "num_distinct_locs" in feat_cols:
-        loc_idx = feat_cols.index("num_distinct_locs")
-        line_up.append(("Baseline: per-location rule", PerLineBaseline(loc_idx)))
-    line_up += [
-        ("Ridge (linear)", build_ridge()),
-        ("Random Forest", build_random_forest()),
-        ("HistGradientBoosting", build_hist_gbr()),
-    ]
-    for name, model in line_up:
-        model.fit(X_tr_full, y_tr_full)
-        results[name] = evaluate.regression_metrics(y_test, model.predict(X_test))
-
-    mlp = KerasMLPRegressor().fit(X_train, y_train, validation_data=(X_val, y_val))
-    results["Neural Net (MLP)"] = evaluate.regression_metrics(y_test, mlp.predict(X_test))
-
-    gbr = build_hist_gbr().fit(X_tr_full, y_tr_full)
-    holdout = {"y_test": y_test, "y_pred_gbr": gbr.predict(X_test),
-               "best_model_name": "HistGradientBoosting"}
-    return results, holdout
-
-
-def train_and_evaluate(table: pd.DataFrame) -> tuple[dict, dict]:
-    """Backwards-compatible: full (location-aware) feature set."""
-    return _train_feature_set(table, features.FEATURE_COLUMNS)
+def run_regression(w, split):
+    out, validation, preds = [], {}, {}
+    y = w["dist_recorded"].to_numpy()
+    for fs, cols in FEATURE_SETS.items():
+        X = w[cols].to_numpy(float)
+        res, v, p = ev.run_comparison(X, y, split, lambda s, c=cols: models.regressors(s, c.index("n_lines")), False)
+        res.insert(0, "feature_set", fs)
+        out.append(res.rename_axis("model").reset_index())
+        validation[fs], preds[fs] = v, p
+    table = pd.concat(out, ignore_index=True)
+    te = split[2]
+    eligible = table[~table.model.isin(["Mean baseline", COUNT_RULE])]
+    best = eligible.loc[eligible.validation_mae.idxmin()]
+    best_fs, best_model = best["feature_set"], best["model"]
+    table["selected"] = (table.feature_set == best_fs) & (table.model == best_model)
+    boot = []
+    for name, p in preds[best_fs].items():
+        if name in ("Mean baseline", "Count rule (n_lines)"):
+            continue
+        for base in ("Mean baseline", "Count rule (n_lines)"):
+            b = ev.paired_bootstrap_mae(y[te], preds[best_fs][base], p)
+            boot.append({"model": name, "vs": base, **b})
+    labels = [COUNT_RULE, best_model]
+    tolerances = [{"model": name, **ev.residual_tolerance(y[split[1]], validation[best_fs][name],
+                                                          y[te], preds[best_fs][name])} for name in labels]
+    examples = w.iloc[te][["wave_number", "release_time", "n_lines", "n_skus", "est_n_locs"]].copy()
+    examples = examples.assign(
+        reference_m=y[te],
+        count_m=preds[A][COUNT_RULE],
+        linear_m=preds[A]["Linear Regression"],
+        history_m=preds[B]["Linear Regression"],
+        selected_m=preds[best_fs][best_model],
+        forest_m=preds[B]["Random Forest"],
+        neural_m=preds[B]["Neural Net (MLP)"],
+    )
+    return table, pd.DataFrame(boot), pd.DataFrame(tolerances), examples
 
 
-def train_both_framings(table: pd.DataFrame) -> dict:
-    """Train the honest RELEASE-TIME model and the location-aware CEILING.
-
-    Returns a dict with both result sets and the release-time holdout, so the
-    report/dashboard can show what ML actually buys at decision time versus the
-    oracle that already 'sees' the resolved pick locations.
-    """
-    release_results, release_holdout = _train_feature_set(
-        table, features.RELEASE_TIME_FEATURES, include_rule=False)
-    ceiling_results, ceiling_holdout = _train_feature_set(
-        table, features.FEATURE_COLUMNS)
-    return {
-        "release": release_results,          # composition-only (headline)
-        "ceiling": ceiling_results,          # location-aware (oracle reference)
-        "release_holdout": release_holdout,
-        "ceiling_holdout": ceiling_holdout,
-    }
+def run_delay(w, split):
+    tr, _, te = split
+    est = w["est_minutes"].to_numpy()
+    thr = np.quantile(est[tr], config.DELAY_QUANTILE)
+    y = (est > thr).astype(int)
+    cols = FEATURE_SETS["B: composition + history route"]
+    X = w[cols].to_numpy(float)
+    res, _, _ = ev.run_comparison(X, y, split, lambda s: models.classifiers(s, cols.index("n_lines")), True)
+    meta = {"threshold_minutes": float(thr), "test_prevalence": float(y[te].mean()),
+            "train_prevalence": float(y[tr].mean())}
+    return res.rename_axis("model").reset_index(), meta
 
 
-def run(rebuild: bool = False, quick: bool = False) -> None:
+KEY_FEATURES = ["hist_ref_rate", "hist_ref_n", "hist_refsize_rate", "hist_refsize_n", "ordered",
+                "wave_lines", "wave_units", "wave_skus", "hour", "dow"]
+
+
+def run_short_pick(out):
+    keys = tables.load_or_build("keys_release_only", tables.build_keys, False)
+    k = keys[keys.ordered > 0].sort_values("release_time").reset_index(drop=True)
+    split_df = ev.chronological_split(k, "release_time")
+    split = tuple(k.index.get_indexer(d.index) for d in split_df)
+    X, y = k[KEY_FEATURES].to_numpy(float), k["is_short"].to_numpy()
+    res, _, _ = ev.run_comparison(X, y, split, lambda s: models.classifiers(s, KEY_FEATURES.index("hist_refsize_rate")), True)
+    te = split[2]
+    ev.save_json({"rows": len(k), "train_prev": float(y[split[0]].mean()),
+                  "test_prev": float(y[te].mean()),
+                  "short_keys": int(k.is_short.sum()), "excess_keys": int(keys.is_excess.sum()),
+                  "test_excess_keys": int(keys.loc[keys.release_time >= split_df[2].release_time.min(),
+                                                   "is_excess"].sum())}, out / "short_pick_meta.json")
+    res.rename_axis("model").reset_index().to_csv(out / "short_pick.csv", index=False)
+    return res
+
+
+def fairness(w, split, preds, out):
+    from scipy.stats import kruskal
+    te = w.iloc[split[2]].copy()
+    te["pred"] = preds
+    te["abs_err"] = (te.dist_recorded - te.pred).abs()
+    te["resid"] = te.dist_recorded - te.pred
+    te["efficiency"] = te.dist_recorded / te.dist_opt
+    g = te.groupby("operator").agg(waves=("wave_number", "size"), est_minutes=("est_minutes", "sum"),
+                                   mae=("abs_err", "mean"), bias=("resid", "mean"),
+                                   route_efficiency=("efficiency", "mean"))
+    g.to_csv(out / "operator_fairness.csv")
+    x = np.sort(g.est_minutes.to_numpy())
+    gini = float((2 * np.arange(1, len(x) + 1) - len(x) - 1).dot(x) / (len(x) * x.sum()))
+    big = [grp.resid.to_numpy() for _, grp in te.groupby("operator") if len(grp) >= 30]
+    h, pv = kruskal(*big) if len(big) > 1 else (np.nan, np.nan)
+    ev.save_json({"operators": len(g), "workload_gini": gini, "workload_cv": float(x.std() / x.mean()),
+                  "operators_ge30_waves": len(big), "kruskal_H": float(h), "kruskal_p": float(pv)},
+                 out / "fairness.json")
+
+
+def main():
+    from . import data_io, economics, geometry, simulate
     config.ensure_output_dirs()
-    table = get_feature_table(rebuild)
-    print(f"Loaded {len(table):,} orders.")
-
-    # ---- predictive modelling: two honest framings ----
-    framings = train_both_framings(table)
-
-    release_cmp = evaluate.comparison_frame(framings["release"])
-    ceiling_cmp = evaluate.comparison_frame(framings["ceiling"])
-    print("\n=== RELEASE-TIME model (composition-only — the honest forecast) ===")
-    print(release_cmp.to_string())
-    print("\n=== LOCATION-AWARE ceiling (oracle: already sees pick locations) ===")
-    print(ceiling_cmp.to_string())
-
-    release_cmp.to_csv(config.METRICS_DIR / "model_comparison_release.csv")
-    ceiling_cmp.to_csv(config.METRICS_DIR / "model_comparison_ceiling.csv")
-    evaluate.save_metrics(framings["release"],
-                          config.METRICS_DIR / "model_metrics_release.json")
-    evaluate.save_metrics(framings["ceiling"],
-                          config.METRICS_DIR / "model_metrics_ceiling.json")
-
-    # Keep the legacy filenames pointing at the location-aware set so existing
-    # figures/notebooks still work (backwards compatible).
-    ceiling_cmp.to_csv(config.METRICS_DIR / "model_comparison.csv")
-    evaluate.save_metrics(framings["ceiling"],
-                          config.METRICS_DIR / "model_metrics.json")
-
-    # The release-time model is the project headline for plots/holdout.
-    results = framings["release"]
-    comparison = release_cmp
-    holdout = framings["release_holdout"]
-
-    # Headline contrast: what the unresolved locations cost us.
-    rel_mae = framings["release"]["HistGradientBoosting"]["mae"]
-    ceil_mae = framings["ceiling"]["HistGradientBoosting"]["mae"]
-    print(f"\n>> ML value check: release-time MAE {rel_mae:.0f} m vs. "
-          f"location-aware ceiling {ceil_mae:.0f} m. The release-time model "
-          f"forecasts effort BEFORE pick locations are known — a genuine, "
-          f"operationally useful prediction.")
-
-    # ---- anomaly detection ----
+    out = config.RESULTS_DIR / "metrics"
+    w = load_waves()
+    split_df = ev.chronological_split(w, "release_time")
+    split = tuple(w.index.get_indexer(d.index) for d in split_df)
+    ev.save_json({"n_waves": len(w), "train": len(split[0]), "val": len(split[1]), "test": len(split[2]),
+                  "test_start": str(w.release_time.iloc[split[2][0]])}, out / "split.json")
+    reg, boot, tolerance, examples = run_regression(w, split)
+    reg.to_csv(out / "regression.csv", index=False)
+    boot.to_csv(out / "regression_bootstrap.csv", index=False)
+    tolerance.to_csv(out / "distance_tolerance.csv", index=False)
+    examples.to_csv(out / "distance_examples.csv", index=False)
+    preds = examples["selected_m"].to_numpy()
+    dl, meta = run_delay(w, split)
+    dl.to_csv(out / "delay_classification.csv", index=False)
+    ev.save_json(meta, out / "delay_meta.json")
+    fairness(w, split, preds, out)
+    run_short_pick(out)
+    wh = geometry.Warehouse()
+    test = w.iloc[split[2]]
     picks = data_io.load_picking_waves()
-    stat_flags = anomaly.statistical_tolerance_flags(picks)
-    iso_scores, iso_flags = anomaly.isolation_forest_scores(picks)
-    anomaly_summary = {
-        "total_picks": int(len(picks)),
-        "statistical_flags": int(stat_flags.sum()),
-        "isolation_forest_flags": int(iso_flags.sum()),
-        "flagged_by_both": int((stat_flags & iso_flags).sum()),
-    }
-    evaluate.save_metrics(anomaly_summary, config.METRICS_DIR / "anomaly_summary.json")
-    print("\n=== Anomaly detection ===")
-    print(json.dumps(anomaly_summary, indent=2))
-
-    # ---- simulation: single-order routing ----
-    sim = simulate.run_route_simulation(sample_orders=2000 if quick else 8000)
-    sim_summary = simulate.summarise_simulation(sim)
-    evaluate.save_metrics(sim_summary, config.METRICS_DIR / "simulation_summary.json")
-    sim.to_csv(config.METRICS_DIR / "simulation_per_order.csv", index=False)
-    print("\n=== Route simulation (single-order) ===")
-    print(json.dumps(sim_summary, indent=2))
-
-    # ---- simulation: multi-order wave batching ----
-    batch = simulate.run_batching_simulation(sample_waves=1500 if quick else 6000)
-    batch_summary = simulate.summarise_batching(batch)
-    evaluate.save_metrics(batch_summary, config.METRICS_DIR / "batching_summary.json")
-    batch.to_csv(config.METRICS_DIR / "batching_per_wave.csv", index=False)
-    print("\n=== Batching simulation (single vs batched vs batched+routed) ===")
-    print(json.dumps(batch_summary, indent=2))
-
-    # ---- figures ----
-    plots.plot_target_distribution(table)
-    plots.plot_model_comparison(comparison)
-    plots.plot_pred_vs_actual(holdout["y_test"], holdout["y_pred_gbr"],
-                              holdout["best_model_name"])
-    plots.plot_simulation_savings(sim)
-    plots.plot_workload_balance(sim)
-    plots.plot_batching_comparison(batch_summary)
-    print(f"\nFigures saved to {config.FIGURES_DIR}")
-    print("Pipeline complete.")
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the SHELF pipeline.")
-    parser.add_argument("--rebuild", action="store_true",
-                        help="force rebuild of the feature table from raw data")
-    parser.add_argument("--quick", action="store_true",
-                        help="use a smaller simulation sample for a fast run")
-    args = parser.parse_args()
-    run(rebuild=args.rebuild, quick=args.quick)
+    runs = simulate.simulate(test, preds, picks, wh)
+    runs.to_csv(out / "simulation_daily.csv", index=False)
+    simulate.summarise(runs).to_csv(out / "simulation_summary.csv", index=False)
+    economics.write_labor_replay(test, examples, picks, wh, reg.loc[reg.selected, "model"].item(), out)
+    print("done")
 
 
 if __name__ == "__main__":
