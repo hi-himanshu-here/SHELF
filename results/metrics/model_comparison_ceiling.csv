@@ -1,0 +1,7 @@
+,mae,rmse,medae,r2
+Baseline: mean,1687.6,4332.8,779.1,-0.018
+Baseline: per-location rule,813.3,1069.6,630.6,0.938
+Ridge (linear),772.6,1038.3,587.6,0.942
+Random Forest,730.4,1040.6,565.3,0.941
+HistGradientBoosting,726.8,1123.8,550.2,0.932
+Neural Net (MLP),743.9,1111.4,557.0,0.933

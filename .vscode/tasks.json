@@ -1,0 +1,98 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "SHELF: 1. Set up environment",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File ./setup_env.ps1",
+      "problemMatcher": []
+    },
+    {
+      "label": "SHELF: 2. Run tests",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe -m pytest -v",
+      "problemMatcher": [],
+      "options": {
+        "env": {
+          "PYTHONPATH": "src"
+        }
+      }
+    },
+    {
+      "label": "SHELF: 3. Start dashboard",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe -m streamlit run app\\dashboard.py",
+      "options": {
+        "env": {
+          "PYTHONPATH": "src"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "SHELF: 4a. Data audit",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe scripts\\audit_explore.py",
+      "options": {
+        "env": {
+          "PYTHONPATH": "src",
+          "PYTHONIOENCODING": "utf-8",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "SHELF: 4b. Build features",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe scripts\\build_features.py",
+      "options": {
+        "env": {
+          "PYTHONPATH": "src",
+          "PYTHONIOENCODING": "utf-8",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "SHELF: 4c. Pipeline (models, anomaly, simulation, figures)",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe -m shelf.pipeline",
+      "options": {
+        "env": {
+          "PYTHONPATH": "src",
+          "PYTHONIOENCODING": "utf-8",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "SHELF: 4d. Save dashboard models",
+      "type": "shell",
+      "command": ".venv\\Scripts\\python.exe scripts\\save_model.py",
+      "options": {
+        "env": {
+          "PYTHONPATH": "src",
+          "PYTHONIOENCODING": "utf-8",
+          "MPLBACKEND": "Agg"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "SHELF: 4. Run full pipeline",
+      "dependsOrder": "sequence",
+      "dependsOn": [
+        "SHELF: 4a. Data audit",
+        "SHELF: 4b. Build features",
+        "SHELF: 4c. Pipeline (models, anomaly, simulation, figures)",
+        "SHELF: 4d. Save dashboard models",
+        "SHELF: 2. Run tests"
+      ],
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# SHELF project dependencies (pinned to the versions used for the results).
+# Python 3.11 (install via `uv python install 3.11` or any 3.11 interpreter).
+
+pandas==2.*
+numpy==2.*
+scikit-learn==1.*
+matplotlib==3.*
+seaborn==0.13.*
+pyarrow==26.*
+tensorflow-cpu==2.21.*   # neural-net model; CPU build works on Windows
+jupyter==1.*
