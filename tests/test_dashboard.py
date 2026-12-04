@@ -68,6 +68,7 @@ def test_walkthrough_uses_held_out_estimates_and_day_specific_deltas():
     assert results["Total walking"].delta == "+0.0% vs previous step"
     replay = daily.loc[(daily.day == day) & daily.policy.str.startswith("C.")].iloc[0]
     assert results["Time until the last worker finishes"].value == f"{replay.makespan_min:,.1f} min"
+    assert any("ignores release times and idle gaps" in warning.value for warning in app.warning)
 
 
 def test_lateness_section_shows_proxy_and_warning_trade_off():

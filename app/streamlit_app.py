@@ -369,8 +369,9 @@ def replay_results() -> None:
                "Unevenness is zero when everyone "
                "has the same amount of work. It does not measure fairness by itself.")
     st.warning("These are simulated changes, not savings measured on the warehouse floor. "
-               "The replay assumes a fixed walking speed, no aisle congestion, and that work can be reassigned. "
-               "The logs don't show actual walking paths or job finish times.")
+               "The replay balances the full day's work across the workers observed that day, not as waves arrive. "
+               "Finish time is the largest assigned workload and ignores release times and idle gaps. "
+               "The replay also assumes a fixed walking speed and no aisle congestion.")
     st.markdown("**Does sharing the work make it fair?**")
     st.write(f"We checked how much estimated work was assigned across {fairness['operators']} workers in "
              "the test period and whether the model's estimates missed by more or less for individual workers. "
